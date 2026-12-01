@@ -16,6 +16,9 @@ from release.bootstrap import SAMPLE_BOOK, SAMPLE_PATH, initialize_workspace
 from release.storage import open_database
 
 
+REPRINT_SAMPLE_PATH = Path(__file__).resolve().parents[1] / 'samples' / 'reprint.json'
+
+
 @dataclass(frozen=True)
 class BrowserOption:
     value: str
@@ -144,6 +147,24 @@ class WorkbenchCase(unittest.TestCase):
 
     def read(self, edition, *, status=200, html=False):
         return self.request('/read', query={'id': edition}, status=status, html=html)
+
+    def apply_reprint(self, revision, *, status=200, html=False):
+        form = {'book': self.book, 'revision': revision}
+        return self.request('/reprint-slip', form=form, status=status, html=html)
+
+    def reprint_slip(self, slip_id, *, status=200, html=False):
+        return self.request('/reprint-slip', query={'id': slip_id}, status=status, html=html)
+
+    def reprint_return(self, form, *, status=200, html=False):
+        return self.request('/reprint-return', form=form, status=status, html=html)
+
+    def reprint_grid_rows(self, grid_name):
+        quotes = json.loads(SAMPLE_PATH.read_text(encoding='utf-8'))['quotes']
+        sample = json.loads(REPRINT_SAMPLE_PATH.read_text(encoding='utf-8'))
+        grid = sample['revision_grids'][grid_name]
+        return '\n'.join(
+            f"{row['key']}\t{','.join(map(str, grid[row['key']]))}\t{row['text']}" for row in quotes
+        )
 
     def current(self):
         return self.request('/', query={'book': self.book})

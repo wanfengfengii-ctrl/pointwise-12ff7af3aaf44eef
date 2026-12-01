@@ -90,6 +90,61 @@ CREATE TABLE IF NOT EXISTS fixed_citations (
     FOREIGN KEY (sheet, short_no) REFERENCES print_returns(sheet, short_no),
     FOREIGN KEY (edition, quote, page) REFERENCES fixed_pages(edition, quote, page)
 );
+CREATE TABLE IF NOT EXISTS reprint_slips (
+    id INTEGER PRIMARY KEY,
+    book TEXT NOT NULL,
+    round_id INTEGER NOT NULL UNIQUE,
+    issued_revision INTEGER NOT NULL,
+    policy TEXT NOT NULL CHECK (policy IN ('single', 'all')),
+    FOREIGN KEY (round_id, book) REFERENCES rounds(id, book),
+    FOREIGN KEY (issued_revision, book) REFERENCES revisions(id, book)
+);
+CREATE TABLE IF NOT EXISTS reprint_groups (
+    slip INTEGER NOT NULL REFERENCES reprint_slips(id),
+    left_option TEXT NOT NULL,
+    right_option TEXT NOT NULL,
+    direct INTEGER NOT NULL CHECK (direct IN (0, 1)),
+    PRIMARY KEY (slip, left_option, right_option)
+);
+CREATE TABLE IF NOT EXISTS reprint_actions (
+    slip INTEGER NOT NULL REFERENCES reprint_slips(id),
+    left_option TEXT NOT NULL,
+    right_option TEXT NOT NULL,
+    seat TEXT NOT NULL CHECK (seat IN ('left', 'right')),
+    quote TEXT NOT NULL,
+    page TEXT NOT NULL,
+    UNIQUE (slip, left_option, right_option, seat, page),
+    FOREIGN KEY (slip, left_option, right_option)
+        REFERENCES reprint_groups(slip, left_option, right_option)
+);
+CREATE TABLE IF NOT EXISTS reprint_receipts (
+    id INTEGER PRIMARY KEY,
+    slip INTEGER NOT NULL UNIQUE REFERENCES reprint_slips(id),
+    left_option TEXT NOT NULL,
+    right_option TEXT NOT NULL,
+    seat TEXT NOT NULL CHECK (seat IN ('left', 'right')),
+    quote TEXT NOT NULL,
+    page TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS fixed_reprint_indexes (
+    edition INTEGER NOT NULL REFERENCES fixed_editions(id),
+    seat TEXT NOT NULL CHECK (seat IN ('left', 'right')),
+    receipt INTEGER NOT NULL REFERENCES reprint_receipts(id),
+    quote TEXT NOT NULL,
+    page TEXT NOT NULL,
+    PRIMARY KEY (edition, seat),
+    FOREIGN KEY (edition, quote, page) REFERENCES fixed_pages(edition, quote, page)
+);
+CREATE TABLE IF NOT EXISTS fixed_original_prints (
+    edition INTEGER NOT NULL REFERENCES fixed_editions(id),
+    seat TEXT NOT NULL CHECK (seat IN ('left', 'right')),
+    sheet INTEGER NOT NULL,
+    short_no INTEGER NOT NULL,
+    quote TEXT NOT NULL,
+    page TEXT NOT NULL,
+    PRIMARY KEY (edition, seat),
+    FOREIGN KEY (sheet, short_no) REFERENCES print_returns(sheet, short_no)
+);
 '''
 
 

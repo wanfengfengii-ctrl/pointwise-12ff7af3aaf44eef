@@ -9,8 +9,8 @@ from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 
 from desk.briefs import SEAT_LABELS, SEATS
-from desk.forms import field_value, parse_fields, parse_return_form, positive_identifier
-from desk.forms import render_return_result, render_sheet_form
+from desk.forms import field_value, parse_fields, parse_return_form, parse_reprint_return_form, positive_identifier
+from desk.forms import render_reprint_return_result, render_return_result, render_sheet_form, render_slip_page
 from desk.issue import issue_sheet
 from desk.returns import accept_return
 from draft.editor import revise
@@ -19,12 +19,14 @@ from draft.quotes import Quote
 from draft.revision_store import load_revision
 from layout.placements import PagePin
 from layout.proof import describe_conflict, preview
+from reading.citations import ReprintCitation
 from reading.proof import read_edition
 from release.amendments import amend
 from release.binding import bind
 from release.bootstrap import SAMPLE_BOOK, initialize_workspace
 from release.commitments import can_offer_option, load_seat_promises
 from release.editions import find_working_edition
+from release.reprints import apply_reprint_slip, find_round_slip, find_slip, find_slip_receipt, submit_reprint_return
 from release.storage import open_database, read_transaction, write_transaction
 
 
@@ -83,23 +85,50 @@ def _selected_result(actual):
 
 def _render_bound(view):
     report = '两席索引均与正文相符。' if view.verified else '实印索引与固定正文不符。'
-    indexes = ''.join(
-        f'<li>{SEAT_LABELS[item.seat]}纸单 #{item.sheet}，选项 {item.number}：'
-        f'<a href="#page-{item.page}">{escape(item.quote)} → 第 {item.page} 页</a></li>'
-        for item in view.citations
-    )
+    indexes = []
+    for item in view.citations:
+        if isinstance(item, ReprintCitation):
+            indexes.append(
+                f'<li>{SEAT_LABELS[item.seat]}实补执 #{item.reprint_receipt}（补印入册）：'
+                f'<a href="#page-{item.page}">{escape(item.quote)} → 第 {item.page} 页</a></li>'
+            )
+        else:
+            indexes.append(
+                f'<li>{SEAT_LABELS[item.seat]}纸单 #{item.sheet}，选项 {item.number}：'
+                f'<a href="#page-{item.page}">{escape(item.quote)} → 第 {item.page} 页</a></li>'
+            )
+    indexes = ''.join(indexes)
     pages = ''.join(
         f'<article id="page-{page.page}"><h2>第 {page.page} 页 · {escape(page.quote)}</h2>'
         f'<p>{escape(page.text)}</p></article>'
         for page in view.pages
     )
+    reprint = ''
+    if view.slip is not None:
+        originals = ''.join(
+            f'<li>{SEAT_LABELS[item.seat]}纸单 #{item.sheet}，选项 {item.number}：'
+            f'{escape(item.quote)} → 第 {item.page} 页</li>'
+            for item in view.original_prints
+        )
+        receipt = '<p>本轮无实补执。</p>'
+        if view.receipt is not None:
+            receipt = (
+                f'<p>实补执 #{view.receipt.id}：{SEAT_LABELS[view.receipt.seat]}补 '
+                f'{escape(view.receipt.quote)} → 第 {view.receipt.page} 页。</p>'
+            )
+        reprint = (
+            f'<section><h2>补印联与原印</h2>'
+            f'<p>条件补印联 <a href="/reprint-slip?id={view.slip.id}">#{view.slip.id}</a>'
+            f'（签发修订 #{view.slip.issued_revision}）</p>{receipt}'
+            f'<h3>两笔原印</h3><ul>{originals}</ul></section>'
+        )
     return (
         f'<h1>固定册 #{view.edition}</h1><p>正文修订 #{view.revision} · {report}</p>'
-        f'<section><h2>实印索引</h2><ul>{indexes}</ul></section>{pages}'
+        f'<section><h2>实印索引</h2><ul>{indexes}</ul></section>{reprint}{pages}'
     )
 
 
-def _render_workbench(working):
+def _render_workbench(working, slip=None):
     book = escape(working.book)
     hidden = f'<input type="hidden" name="book" value="{book}">'
     revision_field = '<label>修订号 <input name="revision" type="number" min="1" required></label>'
@@ -111,6 +140,13 @@ def _render_workbench(working):
         query = escape(urlencode({'book': working.book, 'seat': seat}))
         links.append(f'<li><a href="/sheet?{query}">打开{SEAT_LABELS[seat]}纸单</a></li>')
     seats = ''.join(links)
+    if slip is None:
+        slip_status = '<p>本轮尚无补印联。</p>'
+    else:
+        slip_status = (
+            f'<p>本轮补印联 <a href="/reprint-slip?id={slip.id}">#{slip.id}</a>'
+            f'（签发修订 #{slip.issued_revision}，{escape(slip.policy)} 许可）。</p>'
+        )
     return f'''
 <h1>{escape(working.title)}</h1>
 <p>册 {book} · 第 {working.ordinal} 轮 · {status}</p>
@@ -124,6 +160,11 @@ def _render_workbench(working):
 <button>计算完整布局</button></form></section>
 <section><h2>发布正文</h2><form action="/amend" method="post">{hidden}{revision_field}
 <button>核定并发布</button></form><h2>领取纸单</h2><ul>{seats}</ul></section>
+<section><h2>条件补印联</h2>{slip_status}
+<form action="/reprint-slip" method="post">{hidden}{revision_field}
+<button>申请补印联</button></form>
+<form action="/reprint-slip" method="get"><label>补印联号 <input name="id" type="number" min="1" required></label>
+<button>查阅补印联</button></form></section>
 <section><h2>装订查阅</h2><form action="/bind" method="post">{hidden}<button>按实印成册</button></form>
 <form action="/read" method="get"><label>固定册号 <input name="id" type="number" min="1" required></label>
 <button>查阅固定册</button></form></section>
@@ -198,6 +239,9 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
                 ('POST', '/amend'): self._amend,
                 ('POST', '/bind'): self._bind,
                 ('GET', '/read'): self._read,
+                ('POST', '/reprint-slip'): self._apply_reprint,
+                ('GET', '/reprint-slip'): self._reprint_slip,
+                ('POST', '/reprint-return'): self._reprint_return,
             }
             route = routes.get((method, target.path))
             if route is None:
@@ -220,7 +264,8 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         working = find_working_edition(db, book)
         if working is None:
             raise LookupError('找不到这册折页。')
-        return 200, asdict(working), _render_workbench(working)
+        slip = find_round_slip(db, working.id)
+        return 200, asdict(working), _render_workbench(working, slip)
 
     def _revise(self, db, fields):
         book = field_value(fields, 'book')
@@ -299,6 +344,40 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         edition = positive_identifier(field_value(fields, 'id'))
         view = read_edition(db, edition)
         return 200, asdict(view), _render_bound(view)
+
+    def _apply_reprint(self, db, fields):
+        book = field_value(fields, 'book')
+        revision = positive_identifier(field_value(fields, 'revision'))
+        decision = apply_reprint_slip(db, book, revision)
+        if decision.slip is None:
+            blocked = None if decision.blocked is None else asdict(decision.blocked)
+            data = {'reason': decision.reason, 'blocked': blocked}
+            detail = decision.reason
+            if decision.blocked is not None:
+                detail += (
+                    f"（左单 {decision.blocked.left_option} ＋ 右单 {decision.blocked.right_option}）"
+                )
+            return 409, data, _notice('补印联未签发', detail)
+        slip = decision.slip
+        data = {'slip': asdict(slip), 'receipt': None}
+        return 200, data, render_slip_page(slip, None, self.origin + '/reprint-return')
+
+    def _reprint_slip(self, db, fields):
+        slip_id = positive_identifier(field_value(fields, 'id'))
+        slip = find_slip(db, slip_id)
+        if slip is None:
+            raise LookupError('找不到这张补印联。')
+        receipt = find_slip_receipt(db, slip.id)
+        data = {'slip': asdict(slip), 'receipt': None if receipt is None else asdict(receipt)}
+        return 200, data, render_slip_page(slip, receipt, self.origin + '/reprint-return')
+
+    def _reprint_return(self, db, fields):
+        decision = submit_reprint_return(db, parse_reprint_return_form(fields))
+        data = {
+            'status': decision.status, 'message': decision.message,
+            'receipt': None if decision.receipt is None else asdict(decision.receipt),
+        }
+        return (200 if decision.accepted else 409), data, render_reprint_return_result(decision)
 
 
 def main(argv=None):

@@ -24,6 +24,14 @@ class _FixedPage:
 
 
 @dataclass(frozen=True)
+class FixedReprintIndex:
+    seat: str
+    receipt_id: int
+    quote: str
+    page: int
+
+
+@dataclass(frozen=True)
 class FixedEdition:
     id: int
     book: str
@@ -31,6 +39,7 @@ class FixedEdition:
     revision_id: int
     pages: tuple[_FixedPage, ...]
     returns: tuple[PrintReturn, ...]
+    reprints: tuple[FixedReprintIndex, ...] = ()
 
 
 def register_booklet(db, book, title):
@@ -64,7 +73,8 @@ def publish_revision(db, working, revision_id):
     return find_working_edition(db, working.book)
 
 
-def save_fixed_edition(db, working, revision: Revision, layout: Layout, actuals):
+def save_fixed_edition(db, working, revision: Revision, layout: Layout, actuals, reprint=None,
+                       record_originals=False):
     cursor = db.execute(
         'INSERT INTO fixed_editions(book, round_id, revision) VALUES (?, ?, ?)',
         (working.book, working.id, revision.number),
@@ -75,15 +85,32 @@ def save_fixed_edition(db, working, revision: Revision, layout: Layout, actuals)
         'INSERT INTO fixed_pages(edition, quote, page, body) VALUES (?, ?, ?, ?)',
         ((edition_id, key, str(page), contents[key]) for key, page in layout.assignments),
     )
+    bound = tuple(actual for actual in actuals if reprint is None or actual.seat != reprint.seat)
     db.executemany(
         '''INSERT INTO fixed_citations(edition, seat, sheet, short_no, quote, page)
            VALUES (?, ?, ?, ?, ?, ?)''',
         (
             (edition_id, actual.seat, actual.sheet_id, actual.option.number,
              actual.option.quote, str(actual.option.page))
-            for actual in actuals
+            for actual in bound
         ),
     )
+    if record_originals:
+        db.executemany(
+            '''INSERT INTO fixed_original_prints(edition, seat, sheet, short_no, quote, page)
+               VALUES (?, ?, ?, ?, ?, ?)''',
+            (
+                (edition_id, actual.seat, actual.sheet_id, actual.option.number,
+                 actual.option.quote, str(actual.option.page))
+                for actual in actuals
+            ),
+        )
+    if reprint is not None:
+        db.execute(
+            '''INSERT INTO fixed_reprint_indexes(edition, seat, receipt, quote, page)
+               VALUES (?, ?, ?, ?, ?)''',
+            (edition_id, reprint.seat, reprint.receipt_id, reprint.quote, str(reprint.page)),
+        )
     return find_fixed_edition_snapshot(db, edition_id)
 
 
@@ -94,16 +121,31 @@ def find_fixed_edition_snapshot(db, edition_id):
     if header is None:
         return None
     pages = db.execute('SELECT quote, page, body FROM fixed_pages WHERE edition = ?', (edition_id,))
-    indexes = db.execute(
-        'SELECT seat, sheet, short_no, quote, page FROM fixed_citations WHERE edition = ? ORDER BY seat',
+    originals = db.execute(
+        'SELECT seat, sheet, short_no, quote, page FROM fixed_original_prints WHERE edition = ? ORDER BY seat',
         (edition_id,),
-    )
+    ).fetchall()
+    if originals:
+        indexes = originals
+    else:
+        indexes = db.execute(
+            'SELECT seat, sheet, short_no, quote, page FROM fixed_citations WHERE edition = ? ORDER BY seat',
+            (edition_id,),
+        )
     returns = []
     for row in indexes:
         option = PrintOption(row['sheet'], row['short_no'], row['quote'], int(row['page']))
         returns.append(PrintReturn(header['book'], row['seat'], header['round_id'], row['sheet'], option))
+    reprints = db.execute(
+        'SELECT seat, receipt, quote, page FROM fixed_reprint_indexes WHERE edition = ? ORDER BY seat',
+        (edition_id,),
+    )
     return FixedEdition(
         edition_id, header['book'], header['round_id'], header['revision'],
         tuple(_FixedPage(row['quote'], int(row['page']), row['body']) for row in pages),
         tuple(returns),
+        tuple(
+            FixedReprintIndex(row['seat'], row['receipt'], row['quote'], int(row['page']))
+            for row in reprints
+        ),
     )

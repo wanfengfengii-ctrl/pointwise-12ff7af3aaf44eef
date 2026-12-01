@@ -39,7 +39,7 @@ python3 -B -m desk.http --db workbench.sqlite3 --port 8000
 
 ```sh
 python3 -B check_project.py
-python3 -B -m unittest -v tests.test_binding.BindingTests.test_print_to_bound_copy
+python3 -B -m unittest -v tests.test_reprint.ReprintTests.test_conditional_slip_round_trip
 ```
 
-核验入口由运行环境提供，执行 `tests` 包的完整回归。演示在独立临时数据库和本机随机端口运行，显示改版裁决、旧表单报回及最终成册的实测页码。回归和演示均在业务断言失败时非零退出。
+核验入口由运行环境提供，执行 `tests` 包的完整回归。演示在独立临时数据库和本机随机端口运行，经实际 Web 请求显示条件补印联的签发、两席凭原纸单报回、实补及成册查阅（条件补印联的办理见 `REPRINT.md`）。回归和演示均在业务断言失败时非零退出。
