@@ -1,0 +1,11 @@
+{
+  "book": "yuqiao-01",
+  "revision_grids": {
+    "conditional": {"A": [2, 3], "B": [4, 5], "C": [2, 4]},
+    "two_reprints": {"A": [3], "B": [5], "C": [1]},
+    "c_page_2": {"A": [2, 3], "B": [4, 5], "C": [2]},
+    "c_page_4": {"A": [2, 3], "B": [4, 5], "C": [4]}
+  },
+  "reported_pages": {"left": 2, "right": 4},
+  "direct_pages": {"left": 2, "right": 5}
+}
